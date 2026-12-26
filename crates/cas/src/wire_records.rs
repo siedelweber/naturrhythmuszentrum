@@ -235,7 +235,13 @@ fn describe_local(
                     }
                     record.tag = 11;
                     record.layer = Layer::Pointwise;
-                    record.rule = Some(crate::rule::Primitive::ChainStep);
+                    // A zero-premise local step is the checked derivative of a literal.
+                    let constant = premises.is_empty();
+                    record.rule = Some(if constant {
+                        crate::rule::Primitive::DifferentiateConstant
+                    } else {
+                        crate::rule::Primitive::ChainStep
+                    });
                     crate::wire::index(0, &mut out)?;
                     reference(
                         &mut out,
@@ -259,11 +265,14 @@ fn describe_local(
                         premises.len(),
                         crate::proof_model::ChainCell { row: 0, column: 0 },
                     );
-                    crate::statement::certificate(
-                        &crate::proof_model::Certificate::ChainCells(cells),
-                        &mut out,
-                        |_handle, _out| Err(invalid()),
-                    )?;
+                    let certificate = if constant {
+                        crate::proof_model::Certificate::None
+                    } else {
+                        crate::proof_model::Certificate::ChainCells(cells)
+                    };
+                    crate::statement::certificate(&certificate, &mut out, |_handle, _out| {
+                        Err(invalid())
+                    })?;
                 }
             }
         }

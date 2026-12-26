@@ -136,7 +136,7 @@ pub static PRIMITIVE_SCHEMAS: [PrimitiveSchema; 116] = [
     named(
         Primitive::ChainStep,
         "thm:cas:primitive-diff-chain-step",
-        "One local chain derivative follows from ordered checked derivative cells at the shared value node. For `Div(1,u)`, the checked zero derivative of the literal numerator and the derivative of `u` give the local partial `−q²` over shared `q=1/u`, hence `−q²u′`, with `u≠0` retained.",
+        "One local chain derivative follows from ordered checked derivative cells at the shared value node. For `Div(1,u)`, the checked zero derivative of the literal numerator and the derivative of `u` give the local partial `−q²` over shared `q=1/u`, hence `−q²u′`, with `u≠0` retained. For strict-real `t = u^(1/2)`, the derivative of `u` and the checked zero derivative of the exponent give the local partial `1/(2t)`, with Defined(t) and NonZero(t) retained.",
         "Each selected cell names its exact operand and coordinate; local identity and all domain guards are reconstructed.",
     ),
     named(

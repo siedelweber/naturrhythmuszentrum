@@ -2240,6 +2240,333 @@ fn cas_local_chain_root_step_boundaries() -> TestResult {
     Ok(())
 }
 
+fn append_root_with_literal_premise(
+    fixture: &mut Fixture,
+    chain: &LocalChain,
+    incoming: LocalHandle,
+    half: Rational,
+    one: Rational,
+    two: Rational,
+    meter: &mut Budget,
+) -> Result<crate::test_api::proof::LocalMemberStep, crate::test_api::Fault> {
+    let (base, incoming_derivative) = chain.derivative_endpoints(&incoming)?;
+    chain.append_member_step(&mut fixture.cas, "x", &[incoming], meter, |member| {
+        let exponent = member.expression(Operator::Rational(half), &[])?;
+        let _premise = member.literal_derivative(&exponent)?;
+        let root = member.expression(
+            Operator::GeneralPower(Branch::StrictReal),
+            &[base, exponent],
+        )?;
+        let one = member.expression(Operator::Rational(one), &[])?;
+        let two = member.expression(Operator::Rational(two), &[])?;
+        let twice = member.expression(Operator::Mul, &[two, root.clone()])?;
+        let partial = member.expression(Operator::Div, &[one, twice])?;
+        let derivative = member.expression(Operator::Mul, &[partial, incoming_derivative])?;
+        Ok((root, derivative))
+    })
+}
+
+fn literal_root_attempt(work: Option<u64>, retained: Option<u64>) -> TestResult<RootStepAttempt> {
+    let mut fixture = Fixture::new(&["x"])?;
+    let (_, seed) = variable_derivative(&mut fixture, "x")?;
+    let chain = fixture.cas.local_chain(&fixture.context, &mut budget()?)?;
+    let local_seed = chain.import_derivative(&mut fixture.cas, &seed, &mut budget()?)?;
+    let half = Rational::parse("1/2", &mut budget()?)?;
+    let one = Rational::parse("1", &mut budget()?)?;
+    let two = Rational::parse("2", &mut budget()?)?;
+    let mut limits = budget()?.limits().clone();
+    if let Some(work) = work {
+        limits.work = work;
+    }
+    let mut meter = Budget::new(limits)?;
+    let result = append_root_with_literal_premise(
+        &mut fixture,
+        &chain,
+        local_seed,
+        half,
+        one,
+        two,
+        &mut meter,
+    )
+    .map(|_| ());
+    let bytes = fixture.cas.counts().payload_bytes;
+    let registration = if result.is_ok() {
+        let mut limits = budget()?.limits().clone();
+        if let Some(retained) = retained {
+            limits.staged_payload_bytes = retained;
+        }
+        let mut registration = Budget::new(limits)?;
+        Some(
+            fixture
+                .cas
+                .with_retained_graph(&mut registration, |_| Ok::<(), crate::test_api::Fault>(())),
+        )
+    } else {
+        None
+    };
+    Ok(RootStepAttempt {
+        result,
+        work: meter.usage().work,
+        bytes,
+        registration,
+    })
+}
+
+/// A root creates its literal premise in the member transaction at either depth.
+/// ´test:integration:cas-local-chain-literal-premise-boundaries´
+#[test]
+fn cas_local_chain_literal_premise_boundaries() -> TestResult {
+    const ROOT_WORK: u64 = 18_924;
+    const GRAPH_BYTES: u64 = 14_900;
+    const REGISTERED_BYTES: u64 = 15_028;
+    let ordinary = literal_root_attempt(None, None)?;
+    ordinary.result?;
+    assert_eq!(ordinary.work, ROOT_WORK);
+    assert_eq!(ordinary.bytes, GRAPH_BYTES);
+    let exact = literal_root_attempt(Some(ROOT_WORK), Some(REGISTERED_BYTES))?;
+    exact.result?;
+    exact.registration.ok_or("missing registration")??;
+    let below_work = literal_root_attempt(Some(ROOT_WORK - 1), None)?;
+    assert!(
+        matches!(below_work.result, Err(error) if matches!(error.kind, FaultKind::Exhausted { budget: BudgetKind::Work, .. }))
+    );
+    let below_bytes = literal_root_attempt(None, Some(REGISTERED_BYTES - 1))?;
+    below_bytes.result?;
+    assert!(
+        matches!(below_bytes.registration.ok_or("missing registration")?, Err(error) if matches!(error.kind, FaultKind::Exhausted { budget: BudgetKind::StagedPayloadBytes, .. }))
+    );
+    let mut fixture = Fixture::new(&["x"])?;
+    let (_, seed) = variable_derivative(&mut fixture, "x")?;
+    let chain = fixture.cas.local_chain(&fixture.context, &mut budget()?)?;
+    let local_seed = chain.import_derivative(&mut fixture.cas, &seed, &mut budget()?)?;
+    let half = Rational::parse("1/2", &mut budget()?)?;
+    let one = Rational::parse("1", &mut budget()?)?;
+    let two = Rational::parse("2", &mut budget()?)?;
+    let mut first_meter = budget()?;
+    let first = append_root_with_literal_premise(
+        &mut fixture,
+        &chain,
+        local_seed,
+        half.clone(),
+        one.clone(),
+        two.clone(),
+        &mut first_meter,
+    )?;
+    let first_work = first_meter.usage().work;
+    let mut second_meter = budget()?;
+    let second = append_root_with_literal_premise(
+        &mut fixture,
+        &chain,
+        first.judgment,
+        half,
+        one,
+        two,
+        &mut second_meter,
+    )?;
+    assert!(chain.derivative_endpoints(&second.judgment).is_ok());
+    assert_eq!(second_meter.usage().work, first_work);
+    assert_eq!(first_work, ordinary.work);
+    Ok(())
+}
+
+/// A literal premise created inside a member step survives ordinary export.
+/// ´test:integration:cas-local-chain-literal-premise-export´
+#[test]
+fn cas_local_chain_literal_premise_export() -> TestResult {
+    let mut fixture = Fixture::new(&["x"])?;
+    let (x, seed) = variable_derivative(&mut fixture, "x")?;
+    let chain = fixture.cas.local_chain(&fixture.context, &mut budget()?)?;
+    let local_seed = chain.import_derivative(&mut fixture.cas, &seed, &mut budget()?)?;
+    let step = append_root_with_literal_premise(
+        &mut fixture,
+        &chain,
+        local_seed,
+        Rational::parse("1/2", &mut budget()?)?,
+        Rational::parse("1", &mut budget()?)?,
+        Rational::parse("2", &mut budget()?)?,
+        &mut budget()?,
+    )?;
+    let half = fixture.number("1/2")?;
+    let exponent = constant_derivative(&mut fixture, &half)?;
+    let root = fixture.term(Operator::GeneralPower(Branch::StrictReal), &[x, half])?;
+    let two = fixture.number("2")?;
+    let twice = fixture.term(Operator::Mul, &[two, root.clone()])?;
+    let one = fixture.number("1")?;
+    let partial = fixture.term(Operator::Div, &[one, twice])?;
+    let derivative = fixture.term(Operator::Mul, &[partial, derivative_of(&seed)?])?;
+    let expected = fixture.cas.check_chain_step(
+        &fixture.context,
+        &root,
+        &derivative,
+        "x",
+        &[(&seed, FIRST), (&exponent, FIRST)],
+        &mut budget()?,
+    )?;
+    let exported = chain.export(
+        &mut fixture.cas,
+        &step.judgment,
+        expected.judgment(),
+        &mut budget()?,
+    )?;
+    assert_eq!(exported.judgment(), expected.judgment());
+    assert_root_guards(&mut fixture, &exported, &[root], 2)?;
+    Ok(())
+}
+
+fn indexed_roots(
+    fixture: &mut Fixture,
+    mut value: Handle,
+    mut prior: VerifiedWitness,
+    count: usize,
+) -> TestResult<(VerifiedWitness, Vec<Handle>)> {
+    let mut roots = Vec::new();
+    for _ in 0..count {
+        let half = fixture.number("1/2")?;
+        let exponent = constant_derivative(fixture, &half)?;
+        let root = fixture.term(Operator::GeneralPower(Branch::StrictReal), &[value, half])?;
+        let two = fixture.number("2")?;
+        let twice = fixture.term(Operator::Mul, &[two, root.clone()])?;
+        let one = fixture.number("1")?;
+        let partial = fixture.term(Operator::Div, &[one, twice])?;
+        let derivative = fixture.term(Operator::Mul, &[partial, derivative_of(&prior)?])?;
+        prior = fixture.cas.check_chain_step(
+            &fixture.context,
+            &root,
+            &derivative,
+            "x",
+            &[(&prior, FIRST), (&exponent, FIRST)],
+            &mut budget()?,
+        )?;
+        value = root.clone();
+        roots.push(root);
+    }
+    Ok((prior, roots))
+}
+
+/// Five in-step literal premises export and replay in a receiving store.
+/// ´test:integration:cas-local-chain-five-literal-roots-replay´
+#[test]
+fn cas_local_chain_five_literal_roots_replay() -> TestResult {
+    let mut fixture = Fixture::new(&["x"])?;
+    let (x, seed) = variable_derivative(&mut fixture, "x")?;
+    let chain = fixture.cas.local_chain(&fixture.context, &mut budget()?)?;
+    let mut local = chain.import_derivative(&mut fixture.cas, &seed, &mut budget()?)?;
+    let (expected, roots) = indexed_roots(&mut fixture, x, seed, 5)?;
+    for _ in 0..5 {
+        local = append_root_with_literal_premise(
+            &mut fixture,
+            &chain,
+            local,
+            Rational::parse("1/2", &mut budget()?)?,
+            Rational::parse("1", &mut budget()?)?,
+            Rational::parse("2", &mut budget()?)?,
+            &mut budget()?,
+        )?
+        .judgment;
+    }
+    let exported = chain.export(
+        &mut fixture.cas,
+        &local,
+        expected.judgment(),
+        &mut budget()?,
+    )?;
+    assert_root_guards(&mut fixture, &exported, &roots, 10)?;
+    let bytes = fixture.cas.export_witness(&exported, &mut budget()?)?;
+    let mut receiver = Fixture::new(&["x"])?;
+    let (receiver_x, receiver_seed) = variable_derivative(&mut receiver, "x")?;
+    let (receiver_expected, _) = indexed_roots(&mut receiver, receiver_x, receiver_seed, 5)?;
+    let replayed = receiver
+        .cas
+        .replay(&bytes, receiver_expected.judgment(), &mut budget()?)?;
+    assert_eq!(replayed.judgment(), receiver_expected.judgment());
+    Ok(())
+}
+
+/// A literal derivative is admitted only inside a member transaction.
+/// ´test:integration:cas-local-chain-literal-derivative-route-refusal´
+#[test]
+fn cas_local_chain_literal_derivative_route_refusal() -> TestResult {
+    let mut fixture = Fixture::new(&["x"])?;
+    let chain = fixture.cas.local_chain(&fixture.context, &mut budget()?)?;
+    let half = chain.append_expression(
+        &mut fixture.cas,
+        Operator::Rational(Rational::parse("1/2", &mut budget()?)?),
+        &[],
+        &mut budget()?,
+    )?;
+    let zero = chain.append_expression(
+        &mut fixture.cas,
+        Operator::Rational(Rational::parse("0", &mut budget()?)?),
+        &[],
+        &mut budget()?,
+    )?;
+    let refusal = chain.append_derivative(&mut fixture.cas, &half, &zero, "x", &[], &mut budget()?);
+    assert!(
+        matches!(refusal, Err(error) if error.kind == FaultKind::Invalid(InvalidCode::UnsupportedFragment))
+    );
+    Ok(())
+}
+
+/// A refused member rolls back a literal premise with its candidate expressions.
+/// ´test:integration:cas-local-chain-literal-premise-refusals´
+#[test]
+fn cas_local_chain_literal_premise_refusals() -> TestResult {
+    let mut fixture = Fixture::new(&["x"])?;
+    let (_, seed) = variable_derivative(&mut fixture, "x")?;
+    let chain = fixture.cas.local_chain(&fixture.context, &mut budget()?)?;
+    let local_seed = chain.import_derivative(&mut fixture.cas, &seed, &mut budget()?)?;
+    let (base, incoming) = chain.derivative_endpoints(&local_seed)?;
+    let before = fixture.cas.counts().payload_bytes;
+    let half = Rational::parse("1/2", &mut budget()?)?;
+    let refused = chain.append_member_step(
+        &mut fixture.cas,
+        "x",
+        std::slice::from_ref(&local_seed),
+        &mut budget()?,
+        |member| {
+            let exponent = member.expression(Operator::Rational(half), &[])?;
+            member.literal_derivative(&exponent)?;
+            let invalid = member.expression(Operator::Div, &[])?;
+            Ok((invalid, incoming.clone()))
+        },
+    );
+    assert!(refused.is_err());
+    assert_eq!(fixture.cas.counts().payload_bytes, before);
+    let refused = chain.append_member_step(
+        &mut fixture.cas,
+        "x",
+        std::slice::from_ref(&local_seed),
+        &mut budget()?,
+        |member| {
+            member.literal_derivative(&base)?;
+            Ok((base.clone(), incoming.clone()))
+        },
+    );
+    assert!(
+        matches!(refused, Err(error) if matches!(error.kind, FaultKind::Invalid(InvalidCode::UnsupportedFragment)))
+    );
+    assert_eq!(fixture.cas.counts().payload_bytes, before);
+    let half = Rational::parse("1/2", &mut budget()?)?;
+    let refused = chain.append_member_step(
+        &mut fixture.cas,
+        "x",
+        &[local_seed],
+        &mut budget()?,
+        |member| {
+            let exponent = member.expression(Operator::Rational(half), &[])?;
+            member.literal_derivative(&exponent)?;
+            let square = member.expression(Operator::IntegerPower(2), &[base])?;
+            Ok((square, incoming))
+        },
+    );
+    assert!(
+        matches!(&refused, Err(error) if error.kind == FaultKind::Invalid(InvalidCode::Rule)),
+        "{refused:?}"
+    );
+    assert_eq!(fixture.cas.counts().payload_bytes, before);
+    Ok(())
+}
+
 fn indexed_root_attempt(work: Option<u64>, retained: Option<u64>) -> TestResult<StepAttempt> {
     let mut fixture = Fixture::new(&["x"])?;
     let (x, seed) = variable_derivative(&mut fixture, "x")?;

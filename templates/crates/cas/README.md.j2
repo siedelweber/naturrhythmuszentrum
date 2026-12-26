@@ -244,7 +244,7 @@ Formal primitive `diff.case-interior`, version 1. A checked local case equality 
 
 **Theorem (Primitive diff.chain-step)** · `thm:cas:primitive-diff-chain-step`
 
-Formal primitive `diff.chain-step`, version 1. One local chain derivative follows from ordered checked derivative cells at the shared value node. For `Div(1,u)`, the checked zero derivative of the literal numerator and the derivative of `u` give the local partial `−q²` over shared `q=1/u`, hence `−q²u′`, with `u≠0` retained. Required premises: Each selected cell names its exact operand and coordinate; local identity and all domain guards are reconstructed. Standing: Lemma; instances are CAS-checked.
+Formal primitive `diff.chain-step`, version 1. One local chain derivative follows from ordered checked derivative cells at the shared value node. For `Div(1,u)`, the checked zero derivative of the literal numerator and the derivative of `u` give the local partial `−q²` over shared `q=1/u`, hence `−q²u′`, with `u≠0` retained. For strict-real `t = u^(1/2)`, the derivative of `u` and the checked zero derivative of the exponent give the local partial `1/(2t)`, with Defined(t) and NonZero(t) retained. Required premises: Each selected cell names its exact operand and coordinate; local identity and all domain guards are reconstructed. Standing: Lemma; instances are CAS-checked.
 
 **Theorem (Primitive diff.constant)** · `thm:cas:primitive-diff-constant`
 

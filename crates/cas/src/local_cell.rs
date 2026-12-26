@@ -355,6 +355,14 @@ pub struct LocalMemberStep {
     pub judgment: LocalHandle,
 }
 
+/// A checked derivative's coordinate and its closed admission mode.
+enum DerivativeAdmission<'a> {
+    /// Existing derivative entry with its original admitted operators.
+    Ordinary(&'a str),
+    /// Rational constant premise checked inside a member transaction.
+    LiteralPremise(&'a str),
+}
+
 /// Expression builder available only while one member step is being checked.
 #[derive(Debug)]
 pub struct LocalMemberBuilder<'a> {
@@ -364,6 +372,10 @@ pub struct LocalMemberBuilder<'a> {
     cas: &'a mut Cas,
     /// Caller-owned resource allowance for the candidate step.
     budget: &'a mut Budget,
+    /// Literal premises added by this candidate step, in operand order.
+    literal_premises: Vec<LocalHandle>,
+    /// Coordinate shared by the candidate step and its constant premises.
+    coordinate: &'a str,
 }
 
 impl LocalMemberBuilder<'_> {
@@ -378,6 +390,40 @@ impl LocalMemberBuilder<'_> {
     ) -> Result<LocalHandle, Fault> {
         self.chain
             .append_expression(self.cas, operator, operands, self.budget)
+    }
+
+    /// Append the checked zero derivative of a rational literal in this step.
+    ///
+    /// The returned cell becomes an ordered premise after the caller's premises.
+    /// All cells are rolled back if the enclosing member step refuses.
+    ///
+    /// # Errors
+    /// Refuses a foreign or nonliteral expression, or exhausted resources.
+    pub fn literal_derivative(&mut self, literal: &LocalHandle) -> Result<LocalHandle, Fault> {
+        let cell = self.chain.checked(literal, CellKind::Expression)?;
+        if !matches!(
+            &cell.content,
+            CellContent::Expression {
+                operator: Operator::Rational(_),
+                ..
+            }
+        ) {
+            return Err(Fault::invalid(InvalidCode::UnsupportedFragment, AT));
+        }
+        let zero = self.expression(Operator::Rational(Rational::zero()), &[])?;
+        let premise = self.chain.append_derivative_inner(
+            self.cas,
+            literal,
+            &zero,
+            &DerivativeAdmission::LiteralPremise(self.coordinate),
+            &[],
+            self.budget,
+        )?;
+        self.literal_premises
+            .try_reserve_exact(1)
+            .map_err(|_| Fault::allocation(AT))?;
+        self.literal_premises.push(premise.clone());
+        Ok(premise)
     }
 }
 
@@ -411,8 +457,9 @@ impl LocalChain {
 
     /// Check and publish a complete member layer in one CAS transaction.
     ///
-    /// The builder can append expressions only. Its result is checked as one
-    /// derivative against the ordered premises before any candidate cell commits.
+    /// The builder appends expressions and optional checked rational-literal
+    /// premises. Its result is checked against the ordered premises before
+    /// any candidate cell commits.
     ///
     /// # Errors
     /// Refuses a foreign premise, invalid local identity or exhausted resource;
@@ -427,19 +474,42 @@ impl LocalChain {
     ) -> Result<LocalMemberStep, Fault> {
         budget.with_work_phase("cas-local-chain", "local.member", |budget| {
             cas.transaction(budget, |cas, budget| {
-                let (value, derivative) = build(&mut LocalMemberBuilder {
-                    chain: self,
-                    cas,
-                    budget,
-                })?;
-                let judgment = self.append_derivative_inner(
-                    cas,
-                    &value,
-                    &derivative,
-                    coordinate,
-                    premises,
-                    budget,
-                )?;
+                let (value, derivative, added) = {
+                    let mut builder = LocalMemberBuilder {
+                        chain: self,
+                        cas,
+                        budget,
+                        literal_premises: Vec::new(),
+                        coordinate,
+                    };
+                    let (value, derivative) = build(&mut builder)?;
+                    (value, derivative, builder.literal_premises)
+                };
+                let judgment = if added.is_empty() {
+                    self.append_derivative_inner(
+                        cas,
+                        &value,
+                        &derivative,
+                        &DerivativeAdmission::Ordinary(coordinate),
+                        premises,
+                        budget,
+                    )?
+                } else {
+                    let mut ordered = Vec::new();
+                    ordered
+                        .try_reserve_exact(premises.len().saturating_add(added.len()))
+                        .map_err(|_| Fault::allocation(AT))?;
+                    ordered.extend_from_slice(premises);
+                    ordered.extend(added);
+                    self.append_derivative_inner(
+                        cas,
+                        &value,
+                        &derivative,
+                        &DerivativeAdmission::Ordinary(coordinate),
+                        &ordered,
+                        budget,
+                    )?
+                };
                 Ok(LocalMemberStep {
                     value,
                     derivative,
@@ -755,7 +825,14 @@ impl LocalChain {
         budget: &mut Budget,
     ) -> Result<LocalHandle, Fault> {
         budget.with_work_phase("cas-local-chain", "local.derivative", |budget| {
-            self.append_derivative_inner(cas, function, derivative, coordinate, premises, budget)
+            self.append_derivative_inner(
+                cas,
+                function,
+                derivative,
+                &DerivativeAdmission::Ordinary(coordinate),
+                premises,
+                budget,
+            )
         })
     }
 
@@ -769,10 +846,14 @@ impl LocalChain {
         cas: &mut Cas,
         function: &LocalHandle,
         derivative: &LocalHandle,
-        coordinate: &str,
+        admission: &DerivativeAdmission<'_>,
         premises: &[LocalHandle],
         budget: &mut Budget,
     ) -> Result<LocalHandle, Fault> {
+        let (coordinate, literal_premise) = match admission {
+            DerivativeAdmission::Ordinary(coordinate) => (*coordinate, false),
+            DerivativeAdmission::LiteralPremise(coordinate) => (*coordinate, true),
+        };
         if !cas.owns_handle_token(&self.context)
             || !Arc::ptr_eq(&cas.memo_owner, &self.store_token)
             || self.declarations.get(coordinate)
@@ -829,6 +910,8 @@ impl LocalChain {
             }
         }
         let rule = match term.operator {
+            // Only the member builder admits a constant premise inside its transaction.
+            Operator::Rational(_) if literal_premise => Primitive::DifferentiateConstant,
             Operator::IntegerPower(_) => Primitive::DifferentiatePower,
             Operator::GeneralPower(Branch::StrictReal) => Primitive::DifferentiateSquareRoot,
             Operator::Neg => Primitive::DifferentiateNeg,
