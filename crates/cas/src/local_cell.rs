@@ -13,7 +13,7 @@ use crate::conditions::{
 use crate::encoding::{self, Encoder};
 use crate::error::{Fault, InvalidCode, Location};
 use crate::graph::{Cas, Handle, LogicalId, Vertex, size};
-use crate::model::{AtomicSort, Field, Operator, PredicateKind, Scope, Sort};
+use crate::model::{AtomicSort, Branch, Field, Operator, PredicateKind, Scope, Sort};
 use crate::number::Rational;
 use crate::proof_model::{GuardedObligation, Judgment, Statement, VerifiedWitness};
 use crate::rule::Primitive;
@@ -550,15 +550,23 @@ impl LocalChain {
             | Operator::Sub
             | Operator::Mul
             | Operator::Div
-            | Operator::IntegerPower(_) => crate::validation::arithmetic_sorts_from(
-                &operator,
-                &real,
-                children.len(),
-                |index| match &children.get(index)?.content {
-                    CellContent::Expression { sort, .. } => Some(sort),
-                    CellContent::Derivative { .. } => None,
-                },
-            ),
+            | Operator::IntegerPower(_)
+            | Operator::GeneralPower(Branch::StrictReal) => {
+                let shape = crate::validation::arithmetic_sorts_from(
+                    &operator,
+                    &real,
+                    children.len(),
+                    |index| match &children.get(index)?.content {
+                        CellContent::Expression { sort, .. } => Some(sort),
+                        CellContent::Derivative { .. } => None,
+                    },
+                );
+                shape
+                    && (!matches!(operator, Operator::GeneralPower(_))
+                        || children.get(1).is_some_and(|exponent| {
+                            matches!(&exponent.content, CellContent::Expression { operator: Operator::Rational(value), .. } if value.is_half())
+                        }))
+            }
             _ => false,
         };
         if !valid {
@@ -822,6 +830,7 @@ impl LocalChain {
         }
         let rule = match term.operator {
             Operator::IntegerPower(_) => Primitive::DifferentiatePower,
+            Operator::GeneralPower(Branch::StrictReal) => Primitive::DifferentiateSquareRoot,
             Operator::Neg => Primitive::DifferentiateNeg,
             Operator::Add => Primitive::DifferentiateAdd,
             Operator::Sub => Primitive::DifferentiateSub,

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use crate::budget::{Budget, BudgetKind};
 use crate::error::{Fault, InvalidCode, Location};
 use crate::graph::{Cas, Handle, size};
-use crate::model::Operator;
+use crate::model::{Branch, Operator};
 use crate::proof_model::{
     ApplicationDraft, Certificate, ChainCell, CheckedApplication, ScopedConditions, Statement,
     VerifiedWitness,
@@ -121,6 +121,7 @@ pub(crate) fn check(
     }
     let local_rule = match cas.expression(function, budget)?.0 {
         Operator::IntegerPower(_) => Primitive::DifferentiatePower,
+        Operator::GeneralPower(Branch::StrictReal) => Primitive::DifferentiateSquareRoot,
         Operator::Neg => Primitive::DifferentiateNeg,
         Operator::Add => Primitive::DifferentiateAdd,
         Operator::Sub => Primitive::DifferentiateSub,
