@@ -229,7 +229,7 @@ impl Roots {
     }
 }
 
-/// Named root calls remain outside the CAS derivative grammar; only this native call is admitted.
+/// The named `sqrt` call is not differentiated; its strict-real half-power form has a conditional CAS derivative. Only this native call is admitted here.
 fn select(
     graph: &mut Graph<'_>,
     original: &CheckedExpression,

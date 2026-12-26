@@ -332,12 +332,41 @@ fn derivative_sqrt_raw_identity() -> TestResult {
         .cas
         .check_proof(
             &fixture.context,
-            &[variable, exponent, forged],
+            &[variable.clone(), exponent.clone(), forged],
             &mut budget()?,
         )
         .err()
         .ok_or("accepted changed root factor")?;
     assert_eq!(fault.kind, FaultKind::Invalid(InvalidCode::Rule));
+    for (numerator, coefficient) in [
+        (fixture.two.clone(), fixture.two.clone()),
+        (fixture.one.clone(), fixture.one.clone()),
+    ] {
+        let changed_twice = fixture.term(Operator::Mul, &[coefficient, root.clone()])?;
+        let changed_partial = fixture.term(Operator::Div, &[numerator, changed_twice])?;
+        let changed_result =
+            fixture.term(Operator::Mul, &[changed_partial, fixture.one.clone()])?;
+        let changed_step = derivative(
+            &fixture.context,
+            &fixture.domain,
+            Primitive::DifferentiateSquareRoot,
+            &root,
+            &changed_result,
+            &[0, 1],
+        );
+        let refusal = fixture.cas.check_proof(
+            &fixture.context,
+            &[variable.clone(), exponent.clone(), changed_step],
+            &mut budget()?,
+        );
+        assert!(matches!(
+            refusal,
+            Err(Fault {
+                kind: FaultKind::Invalid(InvalidCode::Rule),
+                ..
+            })
+        ));
+    }
     let wrong_derivative = fixture.term(Operator::Mul, &[partial, fixture.zero.clone()])?;
     let wrong_child = derivative(
         &fixture.context,

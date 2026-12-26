@@ -141,7 +141,7 @@ RelationKind includes EqualOnDomain, Derivative with variable/direction, Jacobia
 |Finite polynomial jets|Equality of bounded sparse multivariate Q coefficient maps, treating permitted named constants as formal indeterminates; a finite coefficient/jet identity, not sampling or arbitrary function equality.|
 |Rational identity|Clear denominators, retain the definedness/nonzero guards of both expression trees, and check the resulting polynomial identity by finite jets.|
 |Conditions|An exact Gamma assumption, rational facts, positivity implying nonzero, nonzero products/integer powers, definedness closure for the executable scalar grammar and conjunction introduction/elimination.|
-|Scalar derivatives|Constant, variable, Neg, Add/Sub, product, quotient and fixed integer-power rules, each with derivative premises for children and its real-domain conditions.|
+|Scalar derivatives|Constant, variable, Neg, Add/Sub, product, quotient, fixed integer-power and strict-real half-power rules, each with derivative premises for children and its real-domain conditions.|
 |Derivative assembly|Equality transport of a derivative output, free substitution of an equality with all guards, and Jacobian assembly from one checked partial derivative per ordered row/column.|
 |Polynomial multiplicity|Formal polynomial derivative, checked exact products/divisions, gcd certificates by divisibility plus Bezout identity, and square-free product certification with derivative gcd witnesses.|
 
